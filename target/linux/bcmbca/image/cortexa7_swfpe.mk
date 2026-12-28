@@ -26,3 +26,17 @@ define Device/genexis_xg6846b
   IMAGE/factory.y3 := genexis-y3 PANTHER
 endef
 TARGET_DEVICES += genexis_xg6846b
+
+define Device/nokia_ha140wb
+  SOC := bcm6846
+  DEVICE_VENDOR := Nokia
+  DEVICE_MODEL := HA-140W-B
+  DEVICE_DTS_DIR := ../dts
+  # RAM-only bring-up; no flash image or vendor CFE RAM file.
+  KERNEL_NAME := zImage
+  KERNEL_INITRAMFS := kernel-bin | append-dtb
+  KERNEL_INITRAMFS_SUFFIX := -zImage
+  KERNEL_DEPENDS = $$(wildcard ../dts/$$(DEVICE_DTS).dts)
+  DEFAULT := n
+endef
+TARGET_DEVICES += nokia_ha140wb
