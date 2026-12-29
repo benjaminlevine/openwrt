@@ -1,0 +1,45 @@
+--- a/drivers/pmdomain/bcm/bcmbca-pmb.c
++++ b/drivers/pmdomain/bcm/bcmbca-pmb.c
+@@ -294,6 +294,34 @@ static int bcmbca_pmb_pcie0_diag_preflight(struct regmap *regmap)
+ 	return 0;
+ }
+ 
++static void bcmbca_pmb_pcie0_regs_diag(struct device *dev, void __iomem *base)
++{
++	struct device_node *chosen;
++	bool enabled;
++	u32 value;
++
++	if (!of_machine_is_compatible("nokia,ha140wb"))
++		return;
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		return;
++	enabled = of_property_read_bool(chosen, "nokia,pcie0-power-on-diag") &&
++		  of_property_read_bool(chosen, "nokia,pcie0-regs-diag");
++	of_node_put(chosen);
++	if (!enabled)
++		return;
++
++	dev_info(dev, "PCIe 0 regs diag: reading reset control\n");
++	value = readl(base + 0x4064);
++	dev_info(dev, "PCIe 0 regs diag: reset_control=0x%08x\n", value);
++	dev_info(dev, "PCIe 0 regs diag: reading data-link status\n");
++	value = readl(base + 0x1048);
++	dev_info(dev, "PCIe 0 regs diag: data_link_status=0x%08x\n", value);
++	dev_info(dev, "PCIe 0 regs diag: reading link status/control\n");
++	value = readl(base + 0x00bc);
++	dev_info(dev, "PCIe 0 regs diag: link_status_control=0x%08x\n", value);
++}
++
+ static void bcmbca_pmb_pcie0_diag_inspect(struct device *dev, struct regmap *regmap)
+ {
+ 	const struct bcmbca_pmb_power_block *block = bcm6846_domains[BCM6846_PD_PCIE0].blocks;
+@@ -345,6 +373,7 @@ static void bcmbca_pmb_pcie0_diag_inspect(struct device *dev, struct regmap *regm
+ 	dev_info(dev, "PCIe 0 diag: cap=0x%08x\n", cap);
+ 	status = readl(base + 0x4068);
+ 	dev_info(dev, "PCIe 0 diag: status=0x%08x\n", status);
++	bcmbca_pmb_pcie0_regs_diag(dev, base);
+ }
+ 
+ static int bcmbca_pmb_power_probe(struct platform_device *pdev)

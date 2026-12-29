@@ -61,3 +61,10 @@ define Device/nokia_ha140wb_pcie0_power_diag
   KERNEL_DEPENDS = $$(wildcard ../dts/bcm6846-nokia-ha140wb.dts ../dts/bcm6846-nokia-ha140wb-pcie-diag.dts ../dts/$$(DEVICE_DTS).dts)
 endef
 TARGET_DEVICES += nokia_ha140wb_pcie0_power_diag
+
+define Device/nokia_ha140wb_pcie0_regs_diag
+  $(Device/nokia_ha140wb)
+  DEVICE_VARIANT := Experimental PCIe 0 register diagnostics
+  KERNEL_DEPENDS = $$(wildcard ../dts/bcm6846-nokia-ha140wb.dts ../dts/bcm6846-nokia-ha140wb-pcie-diag.dts ../dts/bcm6846-nokia-ha140wb-pcie0-power-diag.dts ../dts/$$(DEVICE_DTS).dts)
+endef
+TARGET_DEVICES += nokia_ha140wb_pcie0_regs_diag
