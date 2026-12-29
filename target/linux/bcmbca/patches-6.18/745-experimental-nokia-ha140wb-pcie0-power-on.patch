@@ -28,7 +28,7 @@
  	/* Preserve zones left powered by firmware or an earlier attempt. */
  	for (i = data->num_blocks; i-- > 0;) {
  		block = &data->blocks[i];
-@@ -243,6 +251,94 @@ static void bcmbca_pmb_pcie_diag(struct device *dev, struct regmap *regmap)
+@@ -243,6 +251,96 @@ static void bcmbca_pmb_pcie_diag(struct device *dev, struct regmap *regmap)
  	}
  }
  
@@ -113,17 +113,19 @@
 +
 +	dev_info(dev, "PCIe 0 diag: reading controller registers\n");
 +	id = readl(base);
++	dev_info(dev, "PCIe 0 diag: id=0x%08x\n", id);
 +	rev = readl(base + 0x406c);
++	dev_info(dev, "PCIe 0 diag: rev=0x%08x\n", rev);
 +	cap = readl(base + 0x00b8);
++	dev_info(dev, "PCIe 0 diag: cap=0x%08x\n", cap);
 +	status = readl(base + 0x4068);
-+	dev_info(dev, "PCIe 0 diag: id=0x%08x rev=0x%08x cap=0x%08x status=0x%08x\n",
-+		 id, rev, cap, status);
++	dev_info(dev, "PCIe 0 diag: status=0x%08x\n", status);
 +}
 +
  static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -251,6 +347,7 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+@@ -251,6 +349,7 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  	struct genpd_onecell_data *onecell;
  	unsigned int i;
  	bool off;
@@ -131,7 +133,7 @@
  	int ret;
  
  	if (!regmap)
-@@ -268,6 +365,15 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+@@ -268,6 +367,15 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  
  	bcmbca_pmb_pcie_diag(dev, regmap);
  
@@ -147,7 +149,7 @@
  	for (i = 0; i < onecell->num_domains; i++) {
  		struct bcmbca_pmb_power_domain *pd = &domains[i];
  
-@@ -276,6 +382,10 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+@@ -276,6 +384,10 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  		pd->data = &bcm6846_domains[i];
  		pd->genpd.name = pd->data->name;
  		pd->genpd.flags = pd->data->flags;
@@ -158,7 +160,7 @@
  		pd->genpd.power_on = bcmbca_pmb_power_on;
  		pd->genpd.power_off = bcmbca_pmb_power_off;
  		ret = bcmbca_pmb_power_is_off(pd, &off);
-@@ -288,6 +398,8 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+@@ -288,6 +400,8 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  				goto remove_domains;
  			off = false;
  		}
