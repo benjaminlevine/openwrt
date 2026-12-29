@@ -1,0 +1,67 @@
+--- a/drivers/pmdomain/bcm/bcmbca-pmb.c
++++ b/drivers/pmdomain/bcm/bcmbca-pmb.c
+@@ -4,6 +4,7 @@
+ #include <linux/bits.h>
+ #include <linux/mfd/bcmbca-pmb.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+ #include <linux/regmap.h>
+@@ -201,6 +202,47 @@ static int bcmbca_pmb_power_is_off(struct bcmbca_pmb_power_domain *pd, bool *off)
+ 	return 0;
+ }
+ 
++static void bcmbca_pmb_pcie_diag(struct device *dev, struct regmap *regmap)
++{
++	const unsigned int ids[] = { BCM6846_PD_PCIE0, BCM6846_PD_PCIE1 };
++	struct device_node *chosen;
++	unsigned int i, value;
++	bool enabled;
++	int ret;
++
++	if (!of_machine_is_compatible("nokia,ha140wb"))
++		return;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		return;
++	enabled = of_property_read_bool(chosen, "nokia,pcie-power-diag");
++	of_node_put(chosen);
++	if (!enabled)
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(ids); i++) {
++		const struct bcmbca_pmb_power_data *data = &bcm6846_domains[ids[i]];
++		const struct bcmbca_pmb_power_block *block = &data->blocks[0];
++
++		ret = regmap_read(regmap, bcmbca_pmb_zone_reg(block, 0), &value);
++		if (ret)
++			dev_warn(dev, "PCIe diag %s zone0 read failed: %d\n",
++				 data->name, ret);
++		else
++			dev_info(dev, "PCIe diag %s zone0=0x%08x\n", data->name, value);
++
++		ret = regmap_read(regmap, BCMBCA_PMB_REG(block->bus, block->device, 5),
++				  &value);
++		if (ret)
++			dev_warn(dev, "PCIe diag %s sr_control read failed: %d\n",
++				 data->name, ret);
++		else
++			dev_info(dev, "PCIe diag %s sr_control=0x%08x\n",
++				 data->name, value);
++	}
++}
++
+ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -224,6 +266,8 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+ 	if (!onecell->domains || !domains)
+ 		return -ENOMEM;
+ 
++	bcmbca_pmb_pcie_diag(dev, regmap);
++
+ 	for (i = 0; i < onecell->num_domains; i++) {
+ 		struct bcmbca_pmb_power_domain *pd = &domains[i];
+ 

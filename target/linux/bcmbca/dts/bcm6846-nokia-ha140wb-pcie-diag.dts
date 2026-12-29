@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "bcm6846-nokia-ha140wb.dts"
+
+/ {
+	model = "Nokia HA-140W-B (experimental PCIe power diagnostics)";
+
+	chosen {
+		nokia,pcie-power-diag;
+	};
+};
