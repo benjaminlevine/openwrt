@@ -49,6 +49,54 @@
 	clocks = <&osc50m>;
 };
 
+&ethernet {
+	status = "okay";
+};
+
+&gmac0 {
+	label = "lan1";
+	phy-handle = <&phy9>;
+	status = "okay";
+};
+
+&gmac1 {
+	label = "lan2";
+	phy-handle = <&phya>;
+	status = "okay";
+};
+
+&gmac2 {
+	label = "lan3";
+	phy-handle = <&phyb>;
+	status = "okay";
+};
+
+&gmac3 {
+	label = "lan4";
+	phy-handle = <&phyc>;
+	status = "okay";
+};
+
+&mdio {
+	status = "okay";
+
+	phy9: ethernet-phy@9 {
+		reg = <0x9>;
+	};
+
+	phya: ethernet-phy@a {
+		reg = <0xa>;
+	};
+
+	phyb: ethernet-phy@b {
+		reg = <0xb>;
+	};
+
+	phyc: ethernet-phy@c {
+		reg = <0xc>;
+	};
+};
+
 &nand_controller {
 	status = "disabled";
 };
