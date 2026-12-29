@@ -1,0 +1,34 @@
+From: OpenWrt Nokia HA-140W-B bring-up
+Subject: [PATCH] mtd: ubi: block attachment during Nokia NAND diagnostics
+
+The experimental Nokia NAND guard skips the bad-block table scan and is
+not suitable for UBI. Reject both automatic and explicit UBI attachment
+on this board, including attachment requested by the kernel command line.
+
+Do not scan the automatically selected UBI/data partition either. This is
+temporary software protection and does not provide hardware write protection.
+
+--- a/drivers/mtd/ubi/build.c
++++ b/drivers/mtd/ubi/build.c
+@@ -853,6 +853,11 @@ int ubi_attach_mtd_dev(struct mtd_info *mtd, int ubi_num,
+ 	struct ubi_device *ubi;
+ 	int i, err;
+ 
++	if (of_machine_is_compatible("nokia,ha140wb")) {
++		pr_err("ubi: Nokia NAND diagnostics block UBI attachment\n");
++		return -EROFS;
++	}
++
+ 	if (max_beb_per1024 < 0 || max_beb_per1024 > MAX_MTD_UBI_BEB_LIMIT)
+ 		return -EINVAL;
+ 
+@@ -1278,6 +1283,9 @@ static void __init ubi_auto_attach(void)
+ 	size_t len;
+ 	char magic[4];
+ 
++	if (of_machine_is_compatible("nokia,ha140wb"))
++		return;
++
+ 	/* try attaching mtd device named "ubi" or "data" */
+ 	mtd = open_mtd_device("ubi");
+ 	if (IS_ERR(mtd))

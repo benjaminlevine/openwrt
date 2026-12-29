@@ -1,0 +1,75 @@
+From: OpenWrt Nokia HA-140W-B bring-up
+Subject: [PATCH] mtd: brcmnand: propagate diagnostic read errors
+
+The experimental Nokia NAND guard is intended for read-only diagnostics.
+Use PIO on this board while the DMA timeout paths remain unverified. Propagate
+PIO command timeouts and raw OOB read errors instead of reporting success.
+
+NAND remains disabled in the Nokia device tree. This does not establish
+hardware write protection or complete BENAND ECC status reporting.
+
+--- a/drivers/mtd/nand/raw/brcmnand/brcmnand.c
++++ b/drivers/mtd/nand/raw/brcmnand/brcmnand.c
+@@ -2094,6 +2094,6 @@ static int brcmnand_read_by_pio(struct mtd_info *mtd, struct nand_chip *chip,
+ 	struct brcmnand_host *host = nand_get_controller_data(chip);
+ 	struct brcmnand_controller *ctrl = host->ctrl;
+-	int i, ret = 0;
++	int i, ret = 0, status;
+ 	unsigned int prev_corr;
+ 
+ 	if (corr)
+@@ -2107,6 +2107,8 @@ static int brcmnand_read_by_pio(struct mtd_info *mtd, struct nand_chip *chip,
+ 		/* SPARE_AREA_READ does not use ECC, so just use PAGE_READ */
+ 		brcmnand_send_cmd(host, CMD_PAGE_READ);
+-		brcmnand_waitfunc(chip);
++		status = brcmnand_waitfunc(chip);
++		if (status < 0)
++			return status;
+ 
+ 		if (likely(buf)) {
+ 			brcmnand_soc_data_bus_prepare(ctrl->soc, false);
+@@ -2212,7 +2214,8 @@ static int brcmnand_read(struct mtd_info *mtd, struct nand_chip *chip,
+ try_dmaread:
+ 	brcmnand_clear_ecc_addr(ctrl);
+ 
+-	if (ctrl->dma_trans && (has_edu(ctrl) || !oob) &&
++	if (!of_machine_is_compatible("nokia,ha140wb") &&
++	    ctrl->dma_trans && (has_edu(ctrl) || !oob) &&
+ 	    flash_dma_buf_ok(buf)) {
+ 		err = ctrl->dma_trans(host, addr, buf, oob,
+ 				      trans * FC_BYTES,
+@@ -2234,6 +2237,8 @@ static int brcmnand_read(struct mtd_info *mtd, struct nand_chip *chip,
+ 
+ 		err = brcmnand_read_by_pio(mtd, chip, addr, trans, buf,
+ 					   oob, &err_addr, &corrected);
++		if (err < 0 && !mtd_is_bitflip_or_eccerr(err))
++			return err;
+ 	}
+ 
+ 	mtd->ecc_stats.corrected += brcmnand_corr_total(ctrl) - prev_tot;
+@@ -2265,6 +2270,8 @@ static int brcmnand_read(struct mtd_info *mtd, struct nand_chip *chip,
+ 			/* erased page bitflips corrected */
+ 			if (err >= 0)
+ 				return err;
++			if (!mtd_is_eccerr(err))
++				return err;
+ 		}
+ 
+ 		dev_err(ctrl->dev, "uncorrectable error at 0x%llx\n",
+@@ -2336,13 +2343,14 @@ static int brcmnand_read_oob_raw(struct nand_chip *chip, int page)
+ {
+ 	struct mtd_info *mtd = nand_to_mtd(chip);
+ 	struct brcmnand_host *host = nand_get_controller_data(chip);
++	int ret;
+ 
+ 	brcmnand_set_ecc_enabled(host, 0);
+-	brcmnand_read(mtd, chip, (u64)page << chip->page_shift,
++	ret = brcmnand_read(mtd, chip, (u64)page << chip->page_shift,
+ 		mtd->writesize >> FC_SHIFT,
+ 		NULL, (u8 *)chip->oob_poi);
+ 	brcmnand_set_ecc_enabled(host, 1);
+-	return 0;
++	return ret;
+ }
+ 
+ static int brcmnand_write(struct mtd_info *mtd, struct nand_chip *chip,
