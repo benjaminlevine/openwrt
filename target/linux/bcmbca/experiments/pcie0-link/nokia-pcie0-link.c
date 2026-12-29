@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/array_size.h>
 #include <linux/bits.h>
 #include <linux/delay.h>
 #include <linux/errno.h>
@@ -14,13 +15,26 @@
 #define PCIE0_BASE		0x80040000
 #define PCIE0_SIZE		0x9004
 #define PCIE_ID			0x0000
+#define PCIE_COMMAND		0x0004
 #define PCIE_BUS_NUMBERS	0x0018
 #define PCIE_LINK_CONTROL	0x00bc
 #define PCIE_DL_STATUS		0x1048
 #define PCIE_MISC_CONTROL	0x4008
+#define PCIE_OUTBOUND_LO	0x400c
+#define PCIE_OUTBOUND_HI	0x4010
+#define PCIE_INBOUND1_LO	0x402c
+#define PCIE_INBOUND1_HI	0x4030
+#define PCIE_INBOUND2_LO	0x4034
+#define PCIE_INBOUND2_HI	0x4038
 #define PCIE_RESET_CONTROL	0x4064
 #define PCIE_STATUS		0x4068
 #define PCIE_REVISION		0x406c
+#define PCIE_OUTBOUND_LIMIT	0x4070
+#define PCIE_UBUS_CONTROL	0x40a4
+#define PCIE_REMAP1_LO		0x40ac
+#define PCIE_REMAP1_HI		0x40b0
+#define PCIE_REMAP2_LO		0x40b4
+#define PCIE_REMAP2_HI		0x40b8
 #define PCIE_EXT_CONFIG		0x8000
 #define PCIE_EXT_INDEX		0x9000
 #define PCIE_PERSTB		BIT(2)
@@ -128,8 +142,27 @@ static int pcie0_run(void __iomem *base, bool release)
 
 static int pcie0_identify(void __iomem *base)
 {
+	static const struct {
+		const char *name;
+		unsigned int offset;
+	} host_regs[] = {
+		{ "root_command_status", PCIE_COMMAND },
+		{ "outbound0_lo", PCIE_OUTBOUND_LO },
+		{ "outbound0_hi", PCIE_OUTBOUND_HI },
+		{ "outbound0_base_limit", PCIE_OUTBOUND_LIMIT },
+		{ "inbound1_lo", PCIE_INBOUND1_LO },
+		{ "inbound1_hi", PCIE_INBOUND1_HI },
+		{ "inbound2_lo", PCIE_INBOUND2_LO },
+		{ "inbound2_hi", PCIE_INBOUND2_HI },
+		{ "ubus_control", PCIE_UBUS_CONTROL },
+		{ "remap1_lo", PCIE_REMAP1_LO },
+		{ "remap1_hi", PCIE_REMAP1_HI },
+		{ "remap2_lo", PCIE_REMAP2_LO },
+		{ "remap2_hi", PCIE_REMAP2_HI },
+	};
 	u32 buses, misc, value, id;
 	bool changed_buses = false, changed_misc = false, selected = false;
+	unsigned int i;
 	int ret = 0;
 
 	if (!(readl(base + PCIE_RESET_CONTROL) & PCIE_PERSTB) ||
@@ -146,6 +179,12 @@ static int pcie0_identify(void __iomem *base)
 	    ((buses & 0x0000ffff) != 0x00000100 || !(buses & 0x00ff0000))) {
 		pr_err("nokia-pcie0-link: unexpected bus routing, endpoint read skipped\n");
 		return -EBUSY;
+	}
+
+	for (i = 0; i < ARRAY_SIZE(host_regs); i++) {
+		pr_info("nokia-pcie0-link: reading %s\n", host_regs[i].name);
+		value = readl(base + host_regs[i].offset);
+		pr_info("nokia-pcie0-link: %s=0x%08x\n", host_regs[i].name, value);
 	}
 
 	if (!(misc & PCIE_CFG_READ_UR)) {
@@ -189,9 +228,18 @@ static int pcie0_identify(void __iomem *base)
 		ret = -EAGAIN;
 		goto restore;
 	}
+	pr_info("nokia-pcie0-link: reading endpoint command/status\n");
+	value = readl(base + PCIE_EXT_CONFIG + 0x04);
+	pr_info("nokia-pcie0-link: endpoint command_status=0x%08x\n", value);
 	pr_info("nokia-pcie0-link: reading endpoint class\n");
 	value = readl(base + PCIE_EXT_CONFIG + 0x08);
 	pr_info("nokia-pcie0-link: endpoint class_revision=0x%08x\n", value);
+	pr_info("nokia-pcie0-link: reading endpoint BAR0\n");
+	value = readl(base + PCIE_EXT_CONFIG + 0x10);
+	pr_info("nokia-pcie0-link: endpoint bar0=0x%08x\n", value);
+	pr_info("nokia-pcie0-link: reading endpoint BAR1\n");
+	value = readl(base + PCIE_EXT_CONFIG + 0x14);
+	pr_info("nokia-pcie0-link: endpoint bar1=0x%08x\n", value);
 	pr_info("nokia-pcie0-link: reading endpoint subsystem\n");
 	value = readl(base + PCIE_EXT_CONFIG + 0x2c);
 	pr_info("nokia-pcie0-link: endpoint subsystem=0x%08x\n", value);

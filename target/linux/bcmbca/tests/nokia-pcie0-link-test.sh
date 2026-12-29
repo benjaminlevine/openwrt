@@ -32,14 +32,28 @@ cat > "$workdir/test.c" <<'EOF'
 #include <string.h>
 
 #define __iomem
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define PCIE_ID 0x0000
+#define PCIE_COMMAND 0x0004
 #define PCIE_BUS_NUMBERS 0x0018
 #define PCIE_LINK_CONTROL 0x00bc
 #define PCIE_DL_STATUS 0x1048
 #define PCIE_MISC_CONTROL 0x4008
+#define PCIE_OUTBOUND_LO 0x400c
+#define PCIE_OUTBOUND_HI 0x4010
+#define PCIE_INBOUND1_LO 0x402c
+#define PCIE_INBOUND1_HI 0x4030
+#define PCIE_INBOUND2_LO 0x4034
+#define PCIE_INBOUND2_HI 0x4038
 #define PCIE_RESET_CONTROL 0x4064
 #define PCIE_STATUS 0x4068
 #define PCIE_REVISION 0x406c
+#define PCIE_OUTBOUND_LIMIT 0x4070
+#define PCIE_UBUS_CONTROL 0x40a4
+#define PCIE_REMAP1_LO 0x40ac
+#define PCIE_REMAP1_HI 0x40b0
+#define PCIE_REMAP2_LO 0x40b4
+#define PCIE_REMAP2_HI 0x40b8
 #define PCIE_EXT_CONFIG 0x8000
 #define PCIE_EXT_INDEX 0x9000
 #define PCIE_PERSTB (1U << 2)
@@ -50,12 +64,22 @@ typedef uint32_t u32;
 static u32 regs[0x9004 / sizeof(u32)];
 static unsigned int writes, sleeps, config_reads;
 static bool reject_ur_enable;
+static const unsigned int config_offsets[] = {
+	0x00, 0x04, 0x08, 0x10, 0x14, 0x2c,
+};
 
 static u32 readl(void *addr)
 {
 	if ((unsigned char *)addr >= (unsigned char *)regs + PCIE_EXT_CONFIG &&
-	    (unsigned char *)addr < (unsigned char *)regs + PCIE_EXT_CONFIG + 0x1000)
+	    (unsigned char *)addr < (unsigned char *)regs + PCIE_EXT_CONFIG + 0x1000) {
+		if (config_reads >= ARRAY_SIZE(config_offsets) ||
+		    (unsigned char *)addr != (unsigned char *)regs + PCIE_EXT_CONFIG +
+					     config_offsets[config_reads]) {
+			fputs("Unexpected endpoint configuration read\n", stderr);
+			exit(1);
+		}
 		config_reads++;
+	}
 	return *(u32 *)addr;
 }
 
@@ -151,7 +175,7 @@ int main(void)
 	regs[PCIE_BUS_NUMBERS / sizeof(u32)] = 0x12000000;
 	regs[PCIE_MISC_CONTROL / sizeof(u32)] = 0x80;
 	regs[PCIE_EXT_CONFIG / sizeof(u32)] = 0xaa5214e4;
-	check(pcie0_identify(regs) == 0 && writes == 5 && config_reads == 3 &&
+	check(pcie0_identify(regs) == 0 && writes == 5 && config_reads == 6 &&
 	      regs[PCIE_BUS_NUMBERS / sizeof(u32)] == 0x12000000 &&
 	      regs[PCIE_MISC_CONTROL / sizeof(u32)] == 0x80 &&
 	      regs[PCIE_EXT_INDEX / sizeof(u32)] == 0x00100000,
@@ -163,7 +187,7 @@ int main(void)
 	regs[PCIE_BUS_NUMBERS / sizeof(u32)] = 0x00ff0100;
 	regs[PCIE_MISC_CONTROL / sizeof(u32)] = PCIE_CFG_READ_UR;
 	regs[PCIE_EXT_CONFIG / sizeof(u32)] = 0xaa5214e4;
-	check(pcie0_identify(regs) == 0 && writes == 1 && config_reads == 3 &&
+	check(pcie0_identify(regs) == 0 && writes == 1 && config_reads == 6 &&
 	      regs[PCIE_BUS_NUMBERS / sizeof(u32)] == 0x00ff0100 &&
 	      regs[PCIE_MISC_CONTROL / sizeof(u32)] == PCIE_CFG_READ_UR,
 	      "existing bus routing and config handling remain unchanged");
