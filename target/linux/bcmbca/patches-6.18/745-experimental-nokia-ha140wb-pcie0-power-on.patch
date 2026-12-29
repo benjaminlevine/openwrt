@@ -1,0 +1,169 @@
+--- a/drivers/pmdomain/bcm/bcmbca-pmb.c
++++ b/drivers/pmdomain/bcm/bcmbca-pmb.c
+@@ -2,6 +2,8 @@
+ /* Broadcom BCM6846 BPCM power zones, accessed through the PMC3 PMB regmap. */
+ 
+ #include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/io.h>
+ #include <linux/mfd/bcmbca-pmb.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -39,6 +41,7 @@ struct bcmbca_pmb_power_domain {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	const struct bcmbca_pmb_power_data *data;
++	bool pcie0_diag_hold;
+ };
+ 
+ static const struct bcmbca_pmb_power_block bcm6846_periph[] = { { 0, 0, 4 } };
+@@ -153,5 +156,10 @@ rollback:
+ 	dev_err(pd->dev, "%s power-up failed at bus %u device %u zone %u: %d\n",
+ 		data->name, block->bus, block->device, zone, ret);
++	if (pd->pcie0_diag_hold) {
++		dev_warn(pd->dev, "PCIe 0 diag: leaving failed power-up state unchanged\n");
++		return ret;
++	}
++
+ 	/* Preserve zones left powered by firmware or an earlier attempt. */
+ 	for (i = data->num_blocks; i-- > 0;) {
+ 		block = &data->blocks[i];
+@@ -243,6 +251,94 @@ static void bcmbca_pmb_pcie_diag(struct device *dev, struct regmap *regmap)
+ 	}
+ }
+ 
++static bool bcmbca_pmb_pcie0_diag_requested(void)
++{
++	struct device_node *chosen;
++	bool enabled;
++
++	if (!of_machine_is_compatible("nokia,ha140wb"))
++		return false;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (!chosen)
++		return false;
++	enabled = of_property_read_bool(chosen, "nokia,pcie0-power-on-diag");
++	of_node_put(chosen);
++	return enabled;
++}
++
++static int bcmbca_pmb_pcie0_diag_preflight(struct regmap *regmap)
++{
++	const unsigned int ids[] = { BCM6846_PD_PCIE0, BCM6846_PD_PCIE1 };
++	unsigned int i, value;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(ids); i++) {
++		const struct bcmbca_pmb_power_block *block = bcm6846_domains[ids[i]].blocks;
++
++		ret = regmap_read(regmap, bcmbca_pmb_zone_reg(block, 0), &value);
++		if (ret)
++			return ret;
++		if (!(value & BCM6846_ZONE_POWER_OFF) ||
++		    (value & (BCM6846_ZONE_POWER_ON | BCM6846_ZONE_POWER_UP |
++			      BCM6846_ZONE_POWER_DOWN)))
++			return -EBUSY;
++
++		ret = regmap_read(regmap, BCMBCA_PMB_REG(block->bus, block->device, 5),
++				  &value);
++		if (ret)
++			return ret;
++		if (value)
++			return -EINVAL;
++	}
++	return 0;
++}
++
++static void bcmbca_pmb_pcie0_diag_inspect(struct device *dev, struct regmap *regmap)
++{
++	const struct bcmbca_pmb_power_block *block = bcm6846_domains[BCM6846_PD_PCIE0].blocks;
++	void __iomem *base;
++	unsigned int zone, sr;
++	u32 id, rev, cap, status;
++	int ret;
++
++	msleep(10);
++	ret = regmap_read(regmap, bcmbca_pmb_zone_reg(block, 0), &zone);
++	if (ret) {
++		dev_err(dev, "PCIe 0 diag: zone read failed: %d\n", ret);
++		return;
++	}
++	ret = regmap_read(regmap, BCMBCA_PMB_REG(block->bus, block->device, 5), &sr);
++	if (ret) {
++		dev_err(dev, "PCIe 0 diag: sr_control read failed: %d\n", ret);
++		return;
++	}
++	dev_info(dev, "PCIe 0 diag: powered zone0=0x%08x sr_control=0x%08x\n", zone, sr);
++	if (!(zone & BCM6846_ZONE_POWER_ON) || (zone & BCM6846_ZONE_POWER_OFF) || sr) {
++		dev_warn(dev, "PCIe 0 diag: unexpected state, controller access skipped\n");
++		return;
++	}
++
++	ret = regmap_write(regmap, BCMBCA_PMB_REG(block->bus, block->device, 5), 0);
++	if (ret) {
++		dev_err(dev, "PCIe 0 diag: sr_control write failed: %d\n", ret);
++		return;
++	}
++	base = devm_ioremap(dev, 0x80040000, 0x4070);
++	if (!base) {
++		dev_err(dev, "PCIe 0 diag: controller mapping failed\n");
++		return;
++	}
++
++	dev_info(dev, "PCIe 0 diag: reading controller registers\n");
++	id = readl(base);
++	rev = readl(base + 0x406c);
++	cap = readl(base + 0x00b8);
++	status = readl(base + 0x4068);
++	dev_info(dev, "PCIe 0 diag: id=0x%08x rev=0x%08x cap=0x%08x status=0x%08x\n",
++		 id, rev, cap, status);
++}
++
+ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -251,6 +347,7 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+ 	struct genpd_onecell_data *onecell;
+ 	unsigned int i;
+ 	bool off;
++	bool pcie0_diag = false;
+ 	int ret;
+ 
+ 	if (!regmap)
+@@ -268,6 +365,15 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+ 
+ 	bcmbca_pmb_pcie_diag(dev, regmap);
+ 
++	if (bcmbca_pmb_pcie0_diag_requested()) {
++		ret = bcmbca_pmb_pcie0_diag_preflight(regmap);
++		if (ret)
++			dev_warn(dev, "PCIe 0 diag: preflight failed, power-on skipped: %d\n",
++				 ret);
++		else
++			pcie0_diag = true;
++	}
++
+ 	for (i = 0; i < onecell->num_domains; i++) {
+ 		struct bcmbca_pmb_power_domain *pd = &domains[i];
+ 
+@@ -276,6 +382,10 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+ 		pd->data = &bcm6846_domains[i];
+ 		pd->genpd.name = pd->data->name;
+ 		pd->genpd.flags = pd->data->flags;
++		if (pcie0_diag && i == BCM6846_PD_PCIE0) {
++			pd->pcie0_diag_hold = true;
++			pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
++		}
+ 		pd->genpd.power_on = bcmbca_pmb_power_on;
+ 		pd->genpd.power_off = bcmbca_pmb_power_off;
+ 		ret = bcmbca_pmb_power_is_off(pd, &off);
+@@ -288,6 +398,8 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+ 				goto remove_domains;
+ 			off = false;
+ 		}
++		if (pcie0_diag && i == BCM6846_PD_PCIE0)
++			bcmbca_pmb_pcie0_diag_inspect(dev, regmap);
+ 		ret = pm_genpd_init(&pd->genpd, NULL, off);
+ 		if (ret)
+ 			goto remove_domains;
