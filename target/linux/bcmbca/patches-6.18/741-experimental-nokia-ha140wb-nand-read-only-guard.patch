@@ -9,6 +9,8 @@ This is experimental software protection, not hardware write protection.
 The Nokia device tree must keep NAND disabled until the guard is reviewed
 and tested. Skipping the BBT scan also means the flash BBT is not loaded.
 Do not use the resulting device for UBI or filesystem operations.
+The diagnostic chip-select compatible is recognised only by this guarded
+driver, so an unpatched driver will not probe it.
 
 --- a/drivers/mtd/nand/raw/brcmnand/brcmnand.c
 +++ b/drivers/mtd/nand/raw/brcmnand/brcmnand.c
@@ -144,3 +146,14 @@ Do not use the resulting device for UBI or filesystem operations.
  	if (ctrl->features & BRCMNAND_HAS_WP) {
  		/* Permanently disable write protection */
  		if (wp_on == 2)
+@@ -3485,7 +3561,9 @@ int brcmnand_probe(struct platform_device *pdev, struct brcmnand_soc *soc)
+ 	}
+ 
+ 	for_each_available_child_of_node(dn, child) {
+-		if (of_device_is_compatible(child, "brcm,nandcs")) {
++		if (of_device_is_compatible(child, "brcm,nandcs") ||
++		    (of_machine_is_compatible("nokia,ha140wb") &&
++		     of_device_is_compatible(child, "nokia,ha140wb-nand-diag"))) {
+ 
+ 			host = devm_kzalloc(dev, sizeof(*host), GFP_KERNEL);
+ 			if (!host) {

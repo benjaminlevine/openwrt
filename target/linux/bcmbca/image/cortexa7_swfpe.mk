@@ -40,3 +40,10 @@ define Device/nokia_ha140wb
   DEFAULT := n
 endef
 TARGET_DEVICES += nokia_ha140wb
+
+define Device/nokia_ha140wb_nand_diag
+  $(Device/nokia_ha140wb)
+  DEVICE_VARIANT := Experimental NAND diagnostics
+  KERNEL_DEPENDS = $$(wildcard ../dts/bcm6846-nokia-ha140wb.dts ../dts/$$(DEVICE_DTS).dts)
+endef
+TARGET_DEVICES += nokia_ha140wb_nand_diag

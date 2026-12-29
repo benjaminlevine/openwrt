@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "bcm6846-nokia-ha140wb.dts"
+
+/ {
+	model = "Nokia HA-140W-B (experimental NAND diagnostics)";
+};
+
+&nand_controller {
+	status = "okay";
+};
+
+&nandcs {
+	/* Only the experimental Nokia-guarded driver recognises this chip select. */
+	compatible = "nokia,ha140wb-nand-diag";
+	nand-ecc-step-size = <512>;
+	nand-ecc-strength = <4>;
+};
