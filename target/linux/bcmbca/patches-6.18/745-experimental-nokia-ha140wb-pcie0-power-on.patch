@@ -28,7 +28,7 @@
  	/* Preserve zones left powered by firmware or an earlier attempt. */
  	for (i = data->num_blocks; i-- > 0;) {
  		block = &data->blocks[i];
-@@ -243,6 +251,96 @@ static void bcmbca_pmb_pcie_diag(struct device *dev, struct regmap *regmap)
+@@ -243,6 +251,98 @@ static void bcmbca_pmb_pcie_diag(struct device *dev, struct regmap *regmap)
  	}
  }
  
@@ -100,11 +100,13 @@
 +		return;
 +	}
 +
++	dev_info(dev, "PCIe 0 diag: writing sr_control\n");
 +	ret = regmap_write(regmap, BCMBCA_PMB_REG(block->bus, block->device, 5), 0);
 +	if (ret) {
 +		dev_err(dev, "PCIe 0 diag: sr_control write failed: %d\n", ret);
 +		return;
 +	}
++	dev_info(dev, "PCIe 0 diag: sr_control write completed\n");
 +	base = devm_ioremap(dev, 0x80040000, 0x4070);
 +	if (!base) {
 +		dev_err(dev, "PCIe 0 diag: controller mapping failed\n");
@@ -125,7 +127,7 @@
  static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -251,6 +349,7 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+@@ -251,6 +351,7 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  	struct genpd_onecell_data *onecell;
  	unsigned int i;
  	bool off;
@@ -133,11 +135,12 @@
  	int ret;
  
  	if (!regmap)
-@@ -268,6 +367,15 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+@@ -268,6 +369,16 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  
  	bcmbca_pmb_pcie_diag(dev, regmap);
  
 +	if (bcmbca_pmb_pcie0_diag_requested()) {
++		dev_info(dev, "PCIe 0 diag: checking preflight\n");
 +		ret = bcmbca_pmb_pcie0_diag_preflight(regmap);
 +		if (ret)
 +			dev_warn(dev, "PCIe 0 diag: preflight failed, power-on skipped: %d\n",
@@ -149,7 +152,7 @@
  	for (i = 0; i < onecell->num_domains; i++) {
  		struct bcmbca_pmb_power_domain *pd = &domains[i];
  
-@@ -276,6 +384,10 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+@@ -276,6 +387,10 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
  		pd->data = &bcm6846_domains[i];
  		pd->genpd.name = pd->data->name;
  		pd->genpd.flags = pd->data->flags;
@@ -160,8 +163,19 @@
  		pd->genpd.power_on = bcmbca_pmb_power_on;
  		pd->genpd.power_off = bcmbca_pmb_power_off;
  		ret = bcmbca_pmb_power_is_off(pd, &off);
-@@ -288,6 +400,8 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+@@ -282,12 +397,18 @@ static int bcmbca_pmb_power_probe(struct platform_device *pdev)
+ 		if (ret)
+ 			goto remove_domains;
+ 		/* Always-on domains must be fully powered before genpd initialization. */
+-		if (off && (pd->data->flags & GENPD_FLAG_ALWAYS_ON)) {
++		if (off && (pd->genpd.flags & GENPD_FLAG_ALWAYS_ON)) {
++			if (pd->pcie0_diag_hold)
++				dev_info(dev, "PCIe 0 diag: requesting zone power-on\n");
+ 			ret = bcmbca_pmb_power_on(&pd->genpd);
+ 			if (ret)
  				goto remove_domains;
++			if (pd->pcie0_diag_hold)
++				dev_info(dev, "PCIe 0 diag: zone power-on completed\n");
  			off = false;
  		}
 +		if (pcie0_diag && i == BCM6846_PD_PCIE0)
