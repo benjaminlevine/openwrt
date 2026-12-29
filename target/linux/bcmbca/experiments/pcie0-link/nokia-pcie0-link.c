@@ -12,15 +12,21 @@
 #include <linux/regmap.h>
 
 #define PCIE0_BASE		0x80040000
-#define PCIE0_SIZE		0x4070
+#define PCIE0_SIZE		0x9004
 #define PCIE_ID			0x0000
+#define PCIE_BUS_NUMBERS	0x0018
 #define PCIE_LINK_CONTROL	0x00bc
 #define PCIE_DL_STATUS		0x1048
+#define PCIE_MISC_CONTROL	0x4008
 #define PCIE_RESET_CONTROL	0x4064
 #define PCIE_STATUS		0x4068
 #define PCIE_REVISION		0x406c
+#define PCIE_EXT_CONFIG		0x8000
+#define PCIE_EXT_INDEX		0x9000
 #define PCIE_PERSTB		BIT(2)
 #define PCIE_PHY_LINK_UP	BIT(13)
+#define PCIE_LINK_READY		(BIT(4) | BIT(5))
+#define PCIE_CFG_READ_UR	BIT(13)
 
 #define ZONE_POWER_DOWN		BIT(9)
 #define ZONE_POWER_UP		BIT(10)
@@ -30,6 +36,10 @@
 static bool release_reset;
 module_param(release_reset, bool, 0400);
 MODULE_PARM_DESC(release_reset, "Experimentally release PCIe 0 reset");
+
+static bool identify_endpoint;
+module_param(identify_endpoint, bool, 0400);
+MODULE_PARM_DESC(identify_endpoint, "Read PCIe 0 endpoint identification");
 
 static int pcie0_check_power(void)
 {
@@ -116,6 +126,99 @@ static int pcie0_run(void __iomem *base, bool release)
 	return 0;
 }
 
+static int pcie0_identify(void __iomem *base)
+{
+	u32 buses, misc, value, id;
+	bool changed_buses = false, changed_misc = false, selected = false;
+	int ret = 0;
+
+	if (!(readl(base + PCIE_RESET_CONTROL) & PCIE_PERSTB) ||
+	    !(readl(base + PCIE_DL_STATUS) & PCIE_PHY_LINK_UP) ||
+	    (readl(base + PCIE_STATUS) & PCIE_LINK_READY) != PCIE_LINK_READY) {
+		pr_err("nokia-pcie0-link: link not ready, endpoint read skipped\n");
+		return -ENOLINK;
+	}
+
+	buses = readl(base + PCIE_BUS_NUMBERS);
+	misc = readl(base + PCIE_MISC_CONTROL);
+	pr_info("nokia-pcie0-link: initial buses=0x%08x misc=0x%08x\n", buses, misc);
+	if ((buses & 0x00ffffff) &&
+	    ((buses & 0x0000ffff) != 0x00000100 || !(buses & 0x00ff0000))) {
+		pr_err("nokia-pcie0-link: unexpected bus routing, endpoint read skipped\n");
+		return -EBUSY;
+	}
+
+	if (!(misc & PCIE_CFG_READ_UR)) {
+		changed_misc = true;
+		pr_info("nokia-pcie0-link: enabling config unsupported-read handling\n");
+		writel(misc | PCIE_CFG_READ_UR, base + PCIE_MISC_CONTROL);
+		if (!(readl(base + PCIE_MISC_CONTROL) & PCIE_CFG_READ_UR)) {
+			pr_err("nokia-pcie0-link: config handling did not read back\n");
+			ret = -EIO;
+			goto restore;
+		}
+	}
+	if (!(buses & 0x00ffffff)) {
+		changed_buses = true;
+		pr_info("nokia-pcie0-link: temporarily routing bus 01\n");
+		writel((buses & 0xff000000) | 0x00010100, base + PCIE_BUS_NUMBERS);
+		value = readl(base + PCIE_BUS_NUMBERS);
+		if ((value & 0x00ffffff) != 0x00010100) {
+			pr_err("nokia-pcie0-link: bus routing did not read back\n");
+			ret = -EIO;
+			goto restore;
+		}
+	}
+	if ((readl(base + PCIE_STATUS) & PCIE_LINK_READY) != PCIE_LINK_READY) {
+		pr_err("nokia-pcie0-link: link dropped, endpoint read skipped\n");
+		ret = -ENOLINK;
+		goto restore;
+	}
+	pr_info("nokia-pcie0-link: selecting 01:00.0\n");
+	writel(0x00100000, base + PCIE_EXT_INDEX);
+	selected = true;
+	pr_info("nokia-pcie0-link: reading endpoint vendor and device ID\n");
+	id = readl(base + PCIE_EXT_CONFIG);
+	pr_info("nokia-pcie0-link: endpoint vendor_device=0x%08x\n", id);
+	if (!(id & 0xffff) || (id & 0xffff) == 0xffff) {
+		ret = -ENODEV;
+		goto restore;
+	}
+	if ((id & 0xffff) == 0x0001) {
+		pr_warn("nokia-pcie0-link: endpoint returned configuration retry status\n");
+		ret = -EAGAIN;
+		goto restore;
+	}
+	pr_info("nokia-pcie0-link: reading endpoint class\n");
+	value = readl(base + PCIE_EXT_CONFIG + 0x08);
+	pr_info("nokia-pcie0-link: endpoint class_revision=0x%08x\n", value);
+	pr_info("nokia-pcie0-link: reading endpoint subsystem\n");
+	value = readl(base + PCIE_EXT_CONFIG + 0x2c);
+	pr_info("nokia-pcie0-link: endpoint subsystem=0x%08x\n", value);
+
+restore:
+	if (changed_buses) {
+		writel(buses, base + PCIE_BUS_NUMBERS);
+		value = readl(base + PCIE_BUS_NUMBERS);
+		if (value != buses) {
+			pr_err("nokia-pcie0-link: bus routing restore failed: 0x%08x\n", value);
+			ret = -EIO;
+		}
+	}
+	if (changed_misc) {
+		writel(misc, base + PCIE_MISC_CONTROL);
+		value = readl(base + PCIE_MISC_CONTROL);
+		if (value != misc) {
+			pr_err("nokia-pcie0-link: config handling restore failed: 0x%08x\n", value);
+			ret = -EIO;
+		}
+	}
+	pr_info("nokia-pcie0-link: endpoint probe finished: %d\n", ret);
+	if (selected)
+		pr_info("nokia-pcie0-link: config index remains at 01:00.0\n");
+	return ret;
+}
+
 static int __init pcie0_link_init(void)
 {
 	struct device_node *chosen;
@@ -123,6 +226,10 @@ static int __init pcie0_link_init(void)
 	bool enabled;
 	int ret;
 
+	if (release_reset && identify_endpoint) {
+		pr_err("nokia-pcie0-link: select only one experiment per load\n");
+		return -EINVAL;
+	}
 	if (!of_machine_is_compatible("nokia,ha140wb"))
 		return -ENODEV;
 	chosen = of_find_node_by_path("/chosen");
@@ -150,6 +257,8 @@ static int __init pcie0_link_init(void)
 		goto out_region;
 	}
 	ret = pcie0_run(base, release_reset);
+	if (!ret && identify_endpoint)
+		ret = pcie0_identify(base);
 	iounmap(base);
 out_region:
 	release_mem_region(PCIE0_BASE, PCIE0_SIZE);

@@ -12,12 +12,12 @@ trap 'rm -f "$workdir/run.h" "$workdir/test.c" "$workdir/test"; rmdir "$workdir"
 trap 'exit 1' HUP INT TERM
 
 awk '
-	/^static int pcie0_run\(/ { found++; copy = 1 }
+	/^static int pcie0_(run|identify)\(/ { found++; copy = 1 }
 	copy { print }
 	copy && /^}$/ { copy = 0; closed++ }
 	END {
-		if (found != 1 || closed != 1) {
-			print "Expected exactly one PCIe 0 experiment" > "/dev/stderr"
+		if (found != 2 || closed != 2) {
+			print "Expected both PCIe 0 experiments" > "/dev/stderr"
 			exit 1
 		}
 	}
@@ -33,29 +33,45 @@ cat > "$workdir/test.c" <<'EOF'
 
 #define __iomem
 #define PCIE_ID 0x0000
+#define PCIE_BUS_NUMBERS 0x0018
 #define PCIE_LINK_CONTROL 0x00bc
 #define PCIE_DL_STATUS 0x1048
+#define PCIE_MISC_CONTROL 0x4008
 #define PCIE_RESET_CONTROL 0x4064
 #define PCIE_STATUS 0x4068
 #define PCIE_REVISION 0x406c
+#define PCIE_EXT_CONFIG 0x8000
+#define PCIE_EXT_INDEX 0x9000
 #define PCIE_PERSTB (1U << 2)
 #define PCIE_PHY_LINK_UP (1U << 13)
+#define PCIE_LINK_READY ((1U << 4) | (1U << 5))
+#define PCIE_CFG_READ_UR (1U << 13)
 typedef uint32_t u32;
-static u32 regs[0x4070 / sizeof(u32)];
-static unsigned int writes, sleeps;
+static u32 regs[0x9004 / sizeof(u32)];
+static unsigned int writes, sleeps, config_reads;
+static bool reject_ur_enable;
 
 static u32 readl(void *addr)
 {
+	if ((unsigned char *)addr >= (unsigned char *)regs + PCIE_EXT_CONFIG &&
+	    (unsigned char *)addr < (unsigned char *)regs + PCIE_EXT_CONFIG + 0x1000)
+		config_reads++;
 	return *(u32 *)addr;
 }
 
 static void writel(u32 value, void *addr)
 {
-	if (addr != &regs[PCIE_RESET_CONTROL / sizeof(u32)]) {
+	if (addr != &regs[PCIE_RESET_CONTROL / sizeof(u32)] &&
+	    addr != &regs[PCIE_MISC_CONTROL / sizeof(u32)] &&
+	    addr != &regs[PCIE_BUS_NUMBERS / sizeof(u32)] &&
+	    addr != &regs[PCIE_EXT_INDEX / sizeof(u32)]) {
 		fputs("Unexpected controller write\n", stderr);
 		exit(1);
 	}
 	writes++;
+	if (reject_ur_enable && addr == &regs[PCIE_MISC_CONTROL / sizeof(u32)] &&
+	    (value & PCIE_CFG_READ_UR))
+		return;
 	*(u32 *)addr = value;
 }
 
@@ -91,7 +107,8 @@ static void reset_test(void)
 	memset(regs, 0, sizeof(regs));
 	regs[PCIE_ID / sizeof(u32)] = 0x684614e4;
 	regs[PCIE_REVISION / sizeof(u32)] = 0x321;
-	writes = sleeps = 0;
+	writes = sleeps = config_reads = 0;
+	reject_ur_enable = false;
 }
 
 int main(void)
@@ -116,7 +133,66 @@ int main(void)
 	check(pcie0_run(regs, true) == 0 && writes == 1 && sleeps == 1 &&
 	      regs[PCIE_RESET_CONTROL / sizeof(u32)] == (0x80 | PCIE_PERSTB),
 	      "reset release preserves other bits and waits for link");
-	puts("PASS: Nokia PCIe 0 link experiment gating and reset write");
+
+	reset_test();
+	check(pcie0_identify(regs) == -ENOLINK && !writes && !config_reads,
+	      "endpoint access requires a live link");
+	reset_test();
+	regs[PCIE_RESET_CONTROL / sizeof(u32)] = PCIE_PERSTB;
+	regs[PCIE_DL_STATUS / sizeof(u32)] = PCIE_PHY_LINK_UP;
+	regs[PCIE_STATUS / sizeof(u32)] = PCIE_LINK_READY;
+	regs[PCIE_BUS_NUMBERS / sizeof(u32)] = 0x00020200;
+	check(pcie0_identify(regs) == -EBUSY && !writes && !config_reads,
+	      "unexpected bus routing rejected");
+	reset_test();
+	regs[PCIE_RESET_CONTROL / sizeof(u32)] = PCIE_PERSTB;
+	regs[PCIE_DL_STATUS / sizeof(u32)] = PCIE_PHY_LINK_UP;
+	regs[PCIE_STATUS / sizeof(u32)] = PCIE_LINK_READY;
+	regs[PCIE_BUS_NUMBERS / sizeof(u32)] = 0x12000000;
+	regs[PCIE_MISC_CONTROL / sizeof(u32)] = 0x80;
+	regs[PCIE_EXT_CONFIG / sizeof(u32)] = 0xaa5214e4;
+	check(pcie0_identify(regs) == 0 && writes == 5 && config_reads == 3 &&
+	      regs[PCIE_BUS_NUMBERS / sizeof(u32)] == 0x12000000 &&
+	      regs[PCIE_MISC_CONTROL / sizeof(u32)] == 0x80 &&
+	      regs[PCIE_EXT_INDEX / sizeof(u32)] == 0x00100000,
+	      "endpoint reads restore temporary bus and control changes");
+	reset_test();
+	regs[PCIE_RESET_CONTROL / sizeof(u32)] = PCIE_PERSTB;
+	regs[PCIE_DL_STATUS / sizeof(u32)] = PCIE_PHY_LINK_UP;
+	regs[PCIE_STATUS / sizeof(u32)] = PCIE_LINK_READY;
+	regs[PCIE_BUS_NUMBERS / sizeof(u32)] = 0x00ff0100;
+	regs[PCIE_MISC_CONTROL / sizeof(u32)] = PCIE_CFG_READ_UR;
+	regs[PCIE_EXT_CONFIG / sizeof(u32)] = 0xaa5214e4;
+	check(pcie0_identify(regs) == 0 && writes == 1 && config_reads == 3 &&
+	      regs[PCIE_BUS_NUMBERS / sizeof(u32)] == 0x00ff0100 &&
+	      regs[PCIE_MISC_CONTROL / sizeof(u32)] == PCIE_CFG_READ_UR,
+	      "existing bus routing and config handling remain unchanged");
+	reset_test();
+	regs[PCIE_RESET_CONTROL / sizeof(u32)] = PCIE_PERSTB;
+	regs[PCIE_DL_STATUS / sizeof(u32)] = PCIE_PHY_LINK_UP;
+	regs[PCIE_STATUS / sizeof(u32)] = PCIE_LINK_READY;
+	reject_ur_enable = true;
+	check(pcie0_identify(regs) == -EIO && !config_reads &&
+	      regs[PCIE_BUS_NUMBERS / sizeof(u32)] == 0 &&
+	      regs[PCIE_MISC_CONTROL / sizeof(u32)] == 0,
+	      "failed config handling setup prevents endpoint access");
+	reset_test();
+	regs[PCIE_RESET_CONTROL / sizeof(u32)] = PCIE_PERSTB;
+	regs[PCIE_DL_STATUS / sizeof(u32)] = PCIE_PHY_LINK_UP;
+	regs[PCIE_STATUS / sizeof(u32)] = PCIE_LINK_READY;
+	regs[PCIE_EXT_CONFIG / sizeof(u32)] = 0xffffffff;
+	check(pcie0_identify(regs) == -ENODEV && config_reads == 1 &&
+	      regs[PCIE_BUS_NUMBERS / sizeof(u32)] == 0 &&
+	      regs[PCIE_MISC_CONTROL / sizeof(u32)] == 0,
+	      "absent endpoint stops further reads and restores controls");
+	reset_test();
+	regs[PCIE_RESET_CONTROL / sizeof(u32)] = PCIE_PERSTB;
+	regs[PCIE_DL_STATUS / sizeof(u32)] = PCIE_PHY_LINK_UP;
+	regs[PCIE_STATUS / sizeof(u32)] = PCIE_LINK_READY;
+	regs[PCIE_EXT_CONFIG / sizeof(u32)] = 0xffff0001;
+	check(pcie0_identify(regs) == -EAGAIN && config_reads == 1,
+	      "configuration retry stops further reads");
+	puts("PASS: Nokia PCIe 0 reset and endpoint experiment");
 	return 0;
 }
 EOF
